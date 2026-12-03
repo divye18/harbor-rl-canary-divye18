@@ -1,3 +1,4 @@
 jobs/
+jobs_failed_404_model_run/
 .env
 .venv/

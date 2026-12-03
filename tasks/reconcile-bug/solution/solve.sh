@@ -7,6 +7,7 @@ import csv
 import json
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 VALID_STATUSES = ("VALID",)
 
@@ -18,27 +19,34 @@ def parse_ts(value):
     return dt.astimezone(timezone.utc)
 
 
+def parse_amount(value):
+    amt = Decimal(value.strip().replace(",", ""))
+    if not amt.is_finite():
+        raise ValueError("non-finite amount")
+    return amt
+
+
 def load_rows(path):
     latest = {}
     with open(path, newline="") as fh:
         for row in csv.DictReader(fh):
             try:
                 tx_id = row["tx_id"].strip()
-                amount = float(row["amount"])
+                amount = parse_amount(row["amount"])
                 status = row["status"].strip().upper()
                 ts = parse_ts(row["timestamp"])
-            except (KeyError, ValueError, AttributeError):
+            except (KeyError, ValueError, AttributeError, InvalidOperation):
                 continue
             if not tx_id:
                 continue
             prev = latest.get(tx_id)
-            if prev is None or ts > prev["timestamp"]:
+            if prev is None or ts >= prev["timestamp"]:
                 latest[tx_id] = {"timestamp": ts, "amount": amount, "status": status}
     return latest
 
 
 def summarize(rows):
-    total = 0.0
+    total = Decimal("0")
     valid = failed = 0
     for rec in rows.values():
         if rec["status"] in VALID_STATUSES:
@@ -46,11 +54,8 @@ def summarize(rows):
             valid += 1
         elif rec["status"] == "FAILED":
             failed += 1
-    return {
-        "total_valid_amount": round(total, 2),
-        "valid_count": valid,
-        "failed_count": failed,
-    }
+    total = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return {"total_valid_amount": float(total), "valid_count": valid, "failed_count": failed}
 
 
 def main(argv):

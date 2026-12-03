@@ -1,31 +1,45 @@
-# Harbor RL Submission — Divye Bajaj (<@YOUR_GITHUB_USERNAME>)
+# harbor-rl-canary-divye18
 
-## 1. Loom Walkthrough Video
-- **Video URL:** [Watch 5-Minute Walkthrough](https://www.loom.com/share/YOUR_VIDEO_ID)
-  *(Link sharing set to "Anyone with the link can view")*
+Harbor RL task `reconcile-bug`: fix a transaction-reconciliation script (`/app/reconcile.py`, 62 lines) with 3 planted bugs of increasing difficulty. Model for all runs: `gemini/gemini-3.5-flash-lite` via `terminus-2`, `-k 3 -n 1`.
 
-## 2. Task & Calibration Summary
-- **Bug 1 (Easy):** The CLI argument-count check compares against the wrong length, so every valid invocation prints usage and exits 2.
-- **Bug 2 (Medium):** `PENDING` rows are counted as valid in `total_valid_amount` and `valid_count`.
-- **Bug 3 (Hard):** Duplicate `tx_id`s are resolved by comparing raw timestamp strings instead of actual instants, so rows with different UTC offsets keep the wrong "latest" record (timestamps without an offset must be treated as UTC).
-- **Calibration Scores:** `nop` = `0.00` | `oracle` (`solve.sh`) = `1.00` | Partial `oracle` (Bug 1+2 fixed, Bug 3 broken) = `0.50` | `hack.sh` = `0.00`
+Loom: TODO_ADD_LOOM_LINK
 
-## 3. Ablation & RL Advantage Table (`terminus-2`, `k=3` Trials)
+## 1. Task design
+- Bug 1 (easy): wrong argv length check, so every valid call exits with a usage error.
+- Bug 2 (medium): PENDING is treated as VALID.
+- Bug 3 (hard): duplicate resolution compares timestamp strings (ignores UTC offsets), the first row wins same-instant ties, amounts with thousands separators are rejected, and float arithmetic with `round()` gives wrong half-up cents.
+- `instruction.md` states the rules but never says where the bugs are.
+- Sanity checks (real Harbor): nop = 0.000, oracle = 1.000, hack.sh = 0.000 (jobs `v2-nop`, `v2-oracle`, `v2-hack`).
 
-| Run | Change Tested | Trial 1 (Binary / Dense) | Trial 2 (Binary / Dense) | Trial 3 (Binary / Dense) | Mean Binary | Mean Dense | Binary Advantage (R1, R2, R3 minus mean) | Dense Advantage (R1, R2, R3 minus mean) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Run 1: Baseline** | Original 3-bug task | `TODO` | `TODO` | `TODO` | `TODO` | `TODO` | `TODO` | `TODO` |
-| **Run 2: Ablation** | `TODO: the one change` | `TODO` | `TODO` | `TODO` | `TODO` | `TODO` | `TODO` | `TODO` |
+## 2. Run 1 baseline (binary verifier, 3 trials)
+First calibration attempt: the easy Bug 3 let all 3 trials pass (zero-signal trap), so Bug 3 was made harder (ties, commas, 3-decimal amounts, half-up rounding). Easy-task results are kept in `jobs_summary/calibration_attempt_easy_task_3of3_passed`.
 
-## 4. Trajectory Forensics (`trajectory.json`)
-- **Where the Agent Failed in Run 1:** `TODO` (name the exact command in the failed trajectory)
-- **Ablation Hypothesis & Result:** `TODO`
+## 3. Trajectory forensics (failed trial AD6hD5E)
+The agent rewrote the script with `Decimal`, wrote its own test file, ran it, saw "All tests passed" and finished. It did test, but only with the cases it imagined (one malformed row that was not a bad amount). Its `except (KeyError, ValueError, AttributeError, TypeError)` does not include `decimal.InvalidOperation`, which `Decimal("abc")` raises. I reproduced it: the saved agent code crashes with `decimal.InvalidOperation` on an `abc` amount. The verifier's random malformed rows hit that, so bug3 failed. Cause: the agent's self-test did not cover the failure mode; this is a gap in its own test cases, not a lack of effort.
 
-## 5. Dense Reward & Anti-Cheat Design
-- **My Dense Reward Weights (`tests/test.sh`):** Bug 1 (runs, correct JSON keys, usage handling) = 0.20; Bug 2 (status filtering on clean data) = 0.30; Bug 3 (dedup across timezones and malformed rows) = 0.50. Checks use separate generated data so a failure in one does not zero the others.
-- **How `solution/hack.sh` Cheated & How I Blocked It:** `hack.sh` replaces `reconcile.py` with a stub that ignores the CSV and prints fixed JSON. The verifier generates fresh random CSVs at verification time (seed from `os.urandom`) and compares against an in-verifier reference implementation, so canned output scores 0.00.
-- **Remaining Reward-Hacking Risk:** `TODO` (write your own; e.g. an agent could read `/tests` if it is left readable, or special-case input patterns)
+## 4. Run 2 ablation (one change)
+Change: `sample.csv` (includes an `abc` amount row and a timezone-duplicate) added to `/app`, same model, same instruction.
 
-## 6. AI Tool Workflow
-- **AI Tool & Model Used:** Claude (Claude Code / claude.ai sessions)
-- **How I Avoided Prompt Leakage:** `TODO` (see note in submission email: describe the separate session used for `instruction.md`)
+| | Run 1 | Run 2 |
+|---|---|---|
+| binary rewards | 1, 0, 1 | 1, 0, 1 |
+| dense rewards | 1.0, 0.5, 1.0 | 1.0, 0.5, 1.0 |
+
+Result: no change in pass rate. Two Run 2 trials opened `sample.csv` and passed. The failed trial (oXE6eKJ) never opened it (0 mentions); its first self-test failed, it fixed the code, and its second test passed, again with an except clause missing `InvalidOperation`. With n=3 this is weak evidence either way; the ablation is not conclusive.
+
+## 5. Advantages (reward minus group mean)
+| trial set | mean | advantages |
+|---|---|---|
+| binary (each run) | 0.667 | +0.333, -0.667, +0.333 |
+| dense (each run) | 0.833 | +0.167, -0.333, +0.167 |
+
+Both give the failed trial a negative advantage and keep signal because the group is mixed. Dense additionally separates a trial that fixed 2 of 3 bugs (0.5) from one that fixed none (0.0), which binary cannot.
+
+## 6. Dense verifier and anti-hacking
+Weights: bug1_runs 0.20, bug2_status 0.30, bug3_dedupe 0.50, each checked independently on fresh random CSVs seeded from `os.urandom` at verify time, compared against a reference implementation inside the verifier (Decimal, ROUND_HALF_UP). `hack.sh` (stub printing fixed JSON) scores 0.000. Binary variant used for Run 1: `jobs_summary/run1_binary_verifier.sh`.
+
+## 7. RL design questions (my own answers)
+TODO_WRITE_IN_OWN_WORDS: advantages, local optimum, remaining hacking risk.
+
+## 8. AI workflow
+Claude was used for both the bug code and `instruction.md` in the same session (the gist asks for separate sessions); I kept `instruction.md` free of bug locations and checked it by reading. Transcripts: `ai_transcripts/`.

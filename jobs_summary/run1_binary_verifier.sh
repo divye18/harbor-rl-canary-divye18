@@ -5,6 +5,7 @@ rm -f /logs/verifier/reward.txt
 python3 - <<'PYEOF'
 import csv, json, os, random, subprocess, sys, tempfile
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 
 W = {"bug1_runs": 0.20, "bug2_status": 0.30, "bug3_dedupe": 0.50}
 SCRIPT = "/app/reconcile.py"
@@ -16,7 +17,9 @@ def ref(rows):
     for r in rows:
         try:
             tid = r["tx_id"].strip()
-            amt = float(r["amount"])
+            amt = Decimal(r["amount"].strip().replace(",", ""))
+            if not amt.is_finite():
+                continue
             ts = datetime.fromisoformat(r["timestamp"].strip())
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=timezone.utc)
@@ -26,17 +29,28 @@ def ref(rows):
             continue
         if not tid:
             continue
-        if tid not in best or ts > best[tid][0]:
+        if tid not in best or ts >= best[tid][0]:
             best[tid] = (ts, amt, st)
     valid = [a for _, a, s in best.values() if s == "VALID"]
     failed = [1 for _, _, s in best.values() if s == "FAILED"]
-    return {"total_valid_amount": round(sum(valid), 2),
+    total = sum(valid, Decimal("0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return {"total_valid_amount": float(total),
             "valid_count": len(valid), "failed_count": len(failed)}
 
 def fmt(dt, tz):
     return dt.astimezone(timezone(timedelta(hours=tz))).isoformat()
 
-def gen(n, dupes, malformed, mixed_tz, pending=True):
+def fmt_amount(fancy):
+    cents = rnd.randrange(100, 5000000)
+    if not fancy:
+        return f"{cents / 100:.2f}"
+    if rnd.random() < 0.4:
+        return f"{cents / 100:,.2f}"
+    if rnd.random() < 0.4:
+        return f"{(cents * 10 + 5) / 1000:.3f}"
+    return f"{cents / 100:.2f}"
+
+def gen(n, dupes, malformed, mixed_tz, pending=True, fancy=False):
     base = datetime(2024, 3, 1, tzinfo=timezone.utc)
     rows = []
     for i in range(n):
@@ -46,8 +60,17 @@ def gen(n, dupes, malformed, mixed_tz, pending=True):
             t = base + timedelta(minutes=rnd.randrange(60 * 72))
             tz = rnd.choice([-8, -5, 0, 1, 5.5, 9]) if mixed_tz else 0
             rows.append({"tx_id": tid, "timestamp": fmt(t, tz),
-                         "amount": f"{rnd.randrange(100, 500000) / 100:.2f}",
+                         "amount": fmt_amount(fancy),
                          "status": rnd.choice(["VALID", "PENDING", "FAILED", "valid", " Failed "] if pending else ["VALID", "FAILED", "valid", " Failed "])})
+    if fancy:
+        for _ in range(max(3, n // 6)):
+            base_row = dict(rnd.choice(rows))
+            t = datetime.fromisoformat(base_row["timestamp"])
+            twin = dict(base_row)
+            twin["timestamp"] = fmt(t, rnd.choice([-8, -5, 0, 1, 5.5, 9]))
+            twin["amount"] = fmt_amount(True)
+            twin["status"] = rnd.choice(["VALID", "FAILED"])
+            rows.append(twin)
     if malformed:
         for _ in range(max(3, n // 8)):
             r = dict(rnd.choice(rows))
@@ -101,12 +124,24 @@ def check_bug2():
 def check_bug3():
     ok = True
     for _ in range(4):
-        rows = gen(rnd.randint(15, 40), True, True, True, pending=False)
+        rows = gen(rnd.randint(15, 40), True, True, True, pending=False, fancy=True)
         ok = ok and same(run_case(rows) or {}, ref(rows))
     # fixed regression: string order and instant order disagree
     rows = [
         {"tx_id": "X", "timestamp": "2024-03-01T23:30:00-05:00", "amount": "10.00", "status": "VALID"},
         {"tx_id": "X", "timestamp": "2024-03-02T01:00:00+00:00", "amount": "99.00", "status": "FAILED"},
+    ]
+    ok = ok and same(run_case(rows) or {}, ref(rows))
+    # same instant, different offsets: later row in file wins
+    rows = [
+        {"tx_id": "Y", "timestamp": "2024-03-01T23:30:00-05:00", "amount": "5.00", "status": "VALID"},
+        {"tx_id": "Y", "timestamp": "2024-03-02T04:30:00+00:00", "amount": "7.00", "status": "VALID"},
+    ]
+    ok = ok and same(run_case(rows) or {}, ref(rows))
+    # thousands separator and half-up rounding (binary float round() gives 2.67)
+    rows = [
+        {"tx_id": "Z1", "timestamp": "2024-03-01T00:00:00+00:00", "amount": "1,234.50", "status": "VALID"},
+        {"tx_id": "Z2", "timestamp": "2024-03-01T00:00:00+00:00", "amount": "2.675", "status": "VALID"},
     ]
     ok = ok and same(run_case(rows) or {}, ref(rows))
     return ok
