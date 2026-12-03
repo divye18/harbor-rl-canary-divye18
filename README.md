@@ -2,7 +2,7 @@
 
 Harbor RL task `reconcile-bug`: fix a transaction-reconciliation script (`/app/reconcile.py`, 62 lines) with 3 planted bugs of increasing difficulty. Model for all runs: `gemini/gemini-3.5-flash-lite` via `terminus-2`, `-k 3 -n 1`.
 
-Loom: TODO_ADD_LOOM_LINK
+Loom: https://www.loom.com/share/fc47a33b83624302a7ceffc33208ef17
 
 ## 1. Task design
 - Bug 1 (easy): wrong argv length check, so every valid call exits with a usage error.
