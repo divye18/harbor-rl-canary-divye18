@@ -39,7 +39,11 @@ Both give the failed trial a negative advantage and keep signal because the grou
 Weights: bug1_runs 0.20, bug2_status 0.30, bug3_dedupe 0.50, each checked independently on fresh random CSVs seeded from `os.urandom` at verify time, compared against a reference implementation inside the verifier (Decimal, ROUND_HALF_UP). `hack.sh` (stub printing fixed JSON) scores 0.000. Binary variant used for Run 1: `jobs_summary/run1_binary_verifier.sh`.
 
 ## 7. RL design questions (my own answers)
-TODO_WRITE_IN_OWN_WORDS: advantages, local optimum, remaining hacking risk.
+**Advantages.** With binary reward the 3 trials scored 1, 0, 1, so the advantages were +0.333, -0.667, +0.333: the failed trial is pushed down hard, but that is all the signal there is. If all 3 had passed (as on my first, too-easy task) every advantage would be 0 and nothing would be learned. With the dense reward (1.0, 0.5, 1.0) the advantages are +0.167, -0.333, +0.167. They are smaller, but a trial that fixes 2 of 3 bugs is now ranked above one that fixes none, so signal survives even when no trial fully passes.
+
+**Local optimum.** In the failed trials the agent writes a quick test with the cases it already thought of, sees it pass, and stops. That habit earns 1.0 often enough on easy bugs that it is rewarded, so the policy has little reason to look for edge cases like a malformed amount raising `decimal.InvalidOperation`. Dense reward can make this worse: 0.5 for fixing bugs 1 and 2 is a comfortable plateau, and only bug 3 (weight 0.5) pushes the agent to test harder. Run 2 (adding `sample.csv`) did not move it out of that habit.
+
+**Remaining hacking risk.** The verifier uses fresh random data and a hidden reference, so hard-coded output scores 0.000. What is left: the agent and verifier share one container, so a solution could detect that it is being verified (for example by input path or environment) and behave differently, or tamper with the Python environment (e.g. a `sitecustomize.py` or patched `decimal`) that the verifier also imports. The verifier does not check for that, and I did not test for it.
 
 ## 8. AI workflow
 Claude was used for both the bug code and `instruction.md` in the same session (the gist asks for separate sessions); I kept `instruction.md` free of bug locations and checked it by reading. Transcripts: `ai_transcripts/`.
